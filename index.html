@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>ePub 转 PDF (图片完美提取版)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/epubjs/dist/epub.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    
+    <style>
+        body { font-family: system-ui, sans-serif; background: #f4f7f6; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .card { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.12); width: 400px; text-align: center; }
+        #btn-convert { background: #2563eb; color: white; border: none; padding: 12px 24px; border-radius: 6px; cursor: pointer; width: 100%; font-size: 16px; margin-top: 15px; }
+        #btn-convert:disabled { background: #94a3b8; }
+        .progress-info { margin-top: 20px; font-size: 14px; color: #475569; }
+        progress { width: 100%; height: 10px; margin-top: 5px; }
+        /* 离屏渲染区 */
+        #viewer-container { 
+            position: absolute; 
+            left: -9999px; top: 0; 
+            width: 794px; height: 1123px; 
+            background: white; 
+        }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h3>ePub 转 PDF 高清器</h3>
+    <input type="file" id="file-input" accept=".epub">
+    <button id="btn-convert" disabled>开始导出 (含图片优化)</button>
+    <div class="progress-info" id="p-box" style="display:none">
+        <span id="status">正在准备...</span>
+        <progress id="bar" value="0" max="100"></progress>
+    </div>
+</div>
+
+<div id="viewer-container"><div id="viewer"></div></div>
+
+<script>
+    const { jsPDF } = window.jspdf;
+    const fileInput = document.getElementById('file-input');
+    const btn = document.getElementById('btn-convert');
+    const status = document.getElementById('status');
+    const bar = document.getElementById('bar');
+
+    let book = null;
+
+    fileInput.onchange = async (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            book = ePub(await file.arrayBuffer());
+            btn.disabled = false;
+            status.innerText = "书籍已加载";
+        }
+    };
+
+    // 关键功能：确保 iframe 内所有图片加载完成
+    function waitForImages(doc) {
+        const imgs = Array.from(doc.querySelectorAll('img'));
+        const promises = imgs.map(img => {
+            if (img.complete) return Promise.resolve();
+            return new Promise(resolve => {
+                img.onload = resolve;
+                img.onerror = resolve; // 即使加载失败也继续，防止死循环
+            });
+        });
+        return Promise.all(promises);
+    }
+
+    btn.onclick = async () => {
+        btn.disabled = true;
+        document.getElementById('p-box').style.display = 'block';
+
+        const rendition = book.renderTo("viewer", {
+            width: "794px", height: "1123px", flow: "paginated"
+        });
+
+        // 注入强制样式：让图片适应宽度，防止溢出
+        rendition.themes.default({
+            "img": { "max-width": "100% !important", "height": "auto !important" },
+            "body": { "padding": "40px !important" }
+        });
+
+        await rendition.display();
+        const pdf = new jsPDF('p', 'pt', 'a4');
+        const items = book.spine.items;
+
+        for (let i = 0; i < items.length; i++) {
+            status.innerText = `处理中: ${i+1}/${items.length} 章节`;
+            bar.value = ((i+1)/items.length)*100;
+
+            await rendition.display(items[i].href);
+            
+            const iframe = document.querySelector('iframe');
+            const doc = iframe.contentDocument;
+
+            // 1. 等待文本排版
+            await new Promise(r => setTimeout(r, 500)); 
+            // 2. 等待图片加载完成
+            await waitForImages(doc);
+
+            const canvas = await html2canvas(doc.body, {
+                scale: 2,
+                useCORS: true,
+                allowTaint: true,
+                width: 794,
+                height: 1123
+            });
+
+            if (i > 0) pdf.addPage();
+            pdf.addImage(canvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, 595, 842);
+        }
+
+        pdf.save("full_export.pdf");
+        status.innerText = "转换成功！";
+        btn.disabled = false;
+    };
+</script>
+</body>
+</html>
